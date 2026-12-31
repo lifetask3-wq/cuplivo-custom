@@ -30,13 +30,8 @@ class BrowserPanelController extends ChangeNotifier {
   }
 
   bool open({String? conversationId, String? initialTabId}) {
-    if (!hasHost) return false;
-    _conversationId = conversationId;
-    _initialTabId = initialTabId;
-    _pending = true;
-    panel.open(kind: SidePanelTabKind.web);
-    _fulfill();
-    return true;
+    // User-facing in-app browser panel is disabled in this custom build.
+    return false;
   }
 
   void _panelChanged() {
@@ -49,6 +44,8 @@ class BrowserPanelController extends ChangeNotifier {
   }
 
   void _fulfill() {
+    _pending = false;
+    return;
     if (!_pending ||
         !hasHost ||
         !panel.isOpen ||

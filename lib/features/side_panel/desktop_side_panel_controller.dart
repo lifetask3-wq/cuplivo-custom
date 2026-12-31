@@ -352,6 +352,9 @@ class DesktopSidePanelController extends ChangeNotifier {
   void toggle() => _open ? close() : open();
 
   void open({SidePanelTabKind? kind, String? tabId}) {
+    if (kind == SidePanelTabKind.web || (tabId?.startsWith('web:') ?? false)) {
+      return;
+    }
     _open = true;
     final target =
         tabId ??
@@ -413,6 +416,7 @@ class DesktopSidePanelController extends ChangeNotifier {
   }
 
   Future<void> newWebTab({String? url}) async {
+    return;
     final epoch = _openEpoch;
     final owner = _conversationId;
     final tab = await browser.createTab(
@@ -434,6 +438,7 @@ class DesktopSidePanelController extends ChangeNotifier {
   }
 
   void openWebTab(String browserTabId) {
+    return;
     final tab = WebTab(browserTabId: browserTabId, browser: browser);
     if (tab.page == null) return;
     final list = _resources.putIfAbsent(_conversationId, () => []);
@@ -611,6 +616,7 @@ class DesktopSidePanelController extends ChangeNotifier {
     if (history == null || history.isEmpty) return;
     final row = history.removeLast();
     if (row['kind'] == 'web') {
+      return;
       final page = await browser.createTab(
         url: row['url'] as String?,
         ownerSessionId: row['conversationId'] as String?,
@@ -672,19 +678,11 @@ class DesktopSidePanelController extends ChangeNotifier {
             : 'files';
       }
     }
-    for (final page in browser.tabs) {
-      final list = _resources.putIfAbsent(page.ownerSessionId ?? '', () => []);
-      if (!list.any((tab) => tab is WebTab && tab.browserTabId == page.id)) {
-        list.add(WebTab(browserTabId: page.id, browser: browser));
-      }
-      final current = _resources[_conversationId];
-      if (page.openerTabId != null &&
-          current != null &&
-          current.any(
-            (tab) => tab is WebTab && tab.browserTabId == page.openerTabId,
-          ) &&
-          !current.any((tab) => tab is WebTab && tab.browserTabId == page.id)) {
-        current.add(WebTab(browserTabId: page.id, browser: browser));
+    // User-facing browser side-panel tabs are disabled in this custom build.
+    for (final entry in _resources.entries) {
+      entry.value.removeWhere((tab) => tab is WebTab);
+      if (_active[entry.key]?.startsWith('web:') == true) {
+        _active[entry.key] = 'files';
       }
     }
     if (!_browserReady) {

@@ -71,7 +71,10 @@ import 'core/providers/backup_provider.dart';
 import 'core/providers/local_snapshot_provider.dart';
 import 'features/backup/local_snapshot_scheduler.dart';
 import 'features/backup/external_backup_auto_scheduler.dart';
+import 'core/providers/cuplivo_incremental_backup_provider.dart';
+import 'core/services/backup/cuplivo_incremental_backup_logic.dart';
 import 'core/providers/external_backup_auto_provider.dart';
+import 'core/services/backup/data_sync.dart';
 import 'core/services/backup/backup_secure_password_store.dart';
 import 'core/services/backup/backup_partials.dart';
 import 'core/services/memory/memory_pipeline.dart';
@@ -562,6 +565,12 @@ Future<void> main(List<String> arguments) async {
         }
         try {
           final prefs = await SharedPreferences.getInstance();
+          if (restoreOutcome?.state == RestoreReceiptState.committed) {
+            await prefs.setBool(
+              CuplivoBackupLocalKeys.p2pSyncPausedAfterRestore,
+              true,
+            );
+          }
           final enabled = prefs.getBool('flutter_log_enabled_v1') ?? false;
           await FlutterLogger.setEnabled(enabled);
         } catch (_) {}
@@ -1568,6 +1577,19 @@ class MyApp extends StatelessWidget {
           ),
         ),
         ChangeNotifierProvider(
+          create: (ctx) {
+            final inc = CuplivoIncrementalBackupProvider(
+              settingsProvider: ctx.read<SettingsProvider>(),
+              webDavProvider: ctx.read<BackupProvider>(),
+              s3Provider: ctx.read<S3BackupProvider>(),
+            );
+            ChatService.onUserMessageSent = () {
+              unawaited(inc.recordUserMessageSent());
+            };
+            return inc;
+          },
+        ),
+        ChangeNotifierProvider(
           create: (ctx) => LocalSnapshotProvider(
             appDataDirectory: appDataDirectory,
             chatService: ctx.read<ChatService>(),
@@ -1885,7 +1907,10 @@ class MyApp extends StatelessWidget {
                   // opening the app is not an opt-in to a relay registration.
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     try {
-                      unawaited(ctx.read<SyncProvider>().start());
+                      final syncProvider = ctx.read<SyncProvider>();
+                      DataSync.onRestoreCommitted = () =>
+                          syncProvider.pauseAfterRestore();
+                      unawaited(syncProvider.start());
                     } catch (_) {}
                   });
 

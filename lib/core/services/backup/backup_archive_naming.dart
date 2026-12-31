@@ -56,7 +56,7 @@ final class BackupArchiveNaming {
   /// falls back to this.
   static final _timestamped = RegExp(
     '^(?:${readablePrefixes.map(RegExp.escape).join('|')})'
-    r'(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d+)\.(?:zip|kbackup)$',
+    r'(?:(?:full_og|inc|full)_)?(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d+)?Z?)\.(?:zip|kbackup)$',
     // One case rule for every reader: a store that hands [isReadable] a name in
     // another case must not make this half of the rule miss it.
     caseSensitive: false,

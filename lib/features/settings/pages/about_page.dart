@@ -67,10 +67,7 @@ class _AboutPageState extends State<AboutPage> {
 
   Future<void> _openUrl(String url) async {
     final uri = Uri.parse(url);
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      // Fallback: try in-app web view
-      await launchUrl(uri, mode: LaunchMode.platformDefault);
-    }
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   void _onVersionTap() {
@@ -493,9 +490,7 @@ class _AboutPageState extends State<AboutPage> {
                 label: l10n.aboutPageWebsite,
                 onTap: () async {
                   final uri = Uri.parse('https://kelivo.psycheas.top/');
-                  if (!await launchUrl(uri, mode: LaunchMode.platformDefault)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
                 },
               ),
               _iosDivider(context),

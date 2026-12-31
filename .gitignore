@@ -98,3 +98,8 @@ internationalization.md
 /dependencies/*/example/**/.plugin_symlinks/
 /macos/Flutter/GeneratedPluginRegistrant.swift
 /.artideck/
+
+# Signing secrets
+android/key.properties
+*.jks
+*.keystore

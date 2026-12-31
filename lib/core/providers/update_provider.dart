@@ -72,7 +72,9 @@ class UpdateProvider extends ChangeNotifier {
   bool get invalidPackage =>
       _invalidName != null && _invalidName == release?.filename(platform);
   bool get external => platform.target.external || _packageMissing;
-  bool get visible => phase != UpdatePhase.idle && release != null;
+  static const bool officialUpdatesDisabled = true;
+  bool get visible =>
+      !officialUpdatesDisabled && phase != UpdatePhase.idle && release != null;
   double get progress => total > 0 ? (received / total).clamp(0.0, 1.0) : 0;
   int Function()? activeReplyCount;
   int get replies => activeReplyCount?.call() ?? 0;
@@ -100,6 +102,23 @@ class UpdateProvider extends ChangeNotifier {
     _invalidName = _prefs.getString(_invalidKey);
     final last = _prefs.getInt(_lastCheckKey);
     if (last != null) lastCheck = DateTime.fromMillisecondsSinceEpoch(last);
+    if (officialUpdatesDisabled) {
+      await _prefs.remove(_snapshotKey);
+      release = null;
+      _file = null;
+      received = 0;
+      total = 0;
+      phase = UpdatePhase.idle;
+      check = UpdateCheck.idle;
+      if (!platform.target.external) {
+        await downloader.cleanObsolete(
+          null,
+          runningImage: platform.appImagePath,
+        );
+      }
+      _notify();
+      return;
+    }
     final saved = _prefs.getString(_snapshotKey);
     if (saved == null) {
       if (lastCheck != null && !platform.target.external) {
@@ -215,6 +234,21 @@ class UpdateProvider extends ChangeNotifier {
   }
 
   Future<void> checkForUpdates({bool manual = false, String? country}) async {
+    if (officialUpdatesDisabled) {
+      try {
+        await initialize();
+      } catch (e) {
+        debugPrint('Update initialization: $e');
+      }
+      release = null;
+      _file = null;
+      received = 0;
+      total = 0;
+      phase = UpdatePhase.idle;
+      check = UpdateCheck.idle;
+      _notify();
+      return;
+    }
     try {
       await initialize();
     } catch (e) {
@@ -334,6 +368,7 @@ class UpdateProvider extends ChangeNotifier {
   }
 
   Future<void> download() async {
+    if (officialUpdatesDisabled) return;
     final info = release;
     final file = _file;
     if (info == null ||
@@ -465,6 +500,7 @@ class UpdateProvider extends ChangeNotifier {
     bool interruptReplies = false,
     bool afterReplies = false,
   }) async {
+    if (officialUpdatesDisabled) return;
     final file = _file;
     final info = release;
     if (info == null ||

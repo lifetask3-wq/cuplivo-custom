@@ -22,7 +22,10 @@ class SidePanelBrowserState extends State<SidePanelBrowser> {
   bool escapeAddress() => _page.currentState?.escapePanelEditing() ?? false;
   void reload() => _page.currentState?.reloadPage();
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => const SizedBox.shrink();
+
+  // ignore: unused_element
+  Widget _disabledBuild(BuildContext context) => ListenableBuilder(
     listenable: widget.controller,
     builder: (context, _) => BrowserPage(
       key: _page,

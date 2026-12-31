@@ -28,12 +28,8 @@ List<_QQGroupEntry> _groups(AppLocalizations l10n) => <_QQGroupEntry>[
 Future<void> _openJoinUrl(String url) async {
   final uri = Uri.parse(url);
   try {
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      await launchUrl(uri, mode: LaunchMode.platformDefault);
-    }
-  } catch (_) {
-    await launchUrl(uri);
-  }
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {}
 }
 
 bool get _isDesktopTarget {

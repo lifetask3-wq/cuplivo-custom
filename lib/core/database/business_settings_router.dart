@@ -1750,6 +1750,26 @@ final class BusinessKeyRegistry {
       PolicyReason.runtimeDiagnostics,
       'The release this device last installed.',
     ),
+    'cuplivo_inc_last_successful_backup_utc_us_v1': KeyRule(
+      KeyPolicy.platformOnly,
+      PolicyReason.runtimeDiagnostics,
+      'Device-local timestamp of the last successful incremental backup; never exported or restored.',
+    ),
+    'cuplivo_inc_has_og_full_backup_v1': KeyRule(
+      KeyPolicy.platformOnly,
+      PolicyReason.runtimeDiagnostics,
+      'Whether this device has completed its original (OG) full backup; never exported or restored.',
+    ),
+    'cuplivo_inc_messages_since_backup_v1': KeyRule(
+      KeyPolicy.platformOnly,
+      PolicyReason.runtimeDiagnostics,
+      'Number of user messages sent since the last successful backup; never exported or restored.',
+    ),
+    'cuplivo_p2p_sync_paused_after_restore_v1': KeyRule(
+      KeyPolicy.platformOnly,
+      PolicyReason.runtimeDiagnostics,
+      'Whether P2P sync is paused awaiting manual user resume after a restore.',
+    ),
     'display_chat_image_info_v1': KeyRule(
       KeyPolicy.backupOnly,
       PolicyReason.deviceViewState,

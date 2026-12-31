@@ -741,7 +741,10 @@ class BrowserPageViewState extends State<BrowserPage>
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => const SizedBox.shrink();
+
+  // ignore: unused_element
+  Widget _disabledBuild(BuildContext context) => ListenableBuilder(
     listenable: _service,
     builder: (context, _) {
       return BrowserScrollConfiguration(

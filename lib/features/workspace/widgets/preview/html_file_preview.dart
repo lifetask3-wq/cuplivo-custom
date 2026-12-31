@@ -6,6 +6,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'package:Cuplivo/icons/lucide_adapter.dart';
 import 'package:Cuplivo/l10n/app_localizations.dart';
+import 'package:Cuplivo/shared/utils/html_preview_sandbox.dart';
 import 'package:Cuplivo/shared/widgets/segmented_tabs.dart';
 
 import 'code_file_preview.dart';
@@ -44,8 +45,19 @@ class _HtmlFilePreviewState extends State<HtmlFilePreview> {
     });
     try {
       final controller = WebViewController()
-        ..setJavaScriptMode(JavaScriptMode.unrestricted);
-      await controller.loadFile(widget.file.absolute.path);
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onNavigationRequest: (request) {
+              if (!HtmlPreviewSandbox.isAllowedNavigationUrl(request.url)) {
+                return NavigationDecision.prevent;
+              }
+              return NavigationDecision.navigate;
+            },
+          ),
+        );
+      final rawHtml = await widget.file.readAsString();
+      await controller.loadHtmlString(HtmlPreviewSandbox.applyStrictCsp(rawHtml));
       if (!mounted) return;
       setState(() {
         _controller = controller;

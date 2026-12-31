@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/providers/backup_reminder_provider.dart';
+import '../../core/providers/cuplivo_incremental_backup_provider.dart';
 import '../../core/providers/external_backup_auto_provider.dart';
 import '../../core/services/backup/backup_cancel_token.dart';
 import '../../core/services/backup/backup_secure_password_store.dart';
@@ -84,6 +85,15 @@ class _ExternalBackupAutoSchedulerState
             ? LocalSnapshotScheduler.launchDelay
             : LocalSnapshotScheduler.resumeDelay,
       );
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      try {
+        unawaited(
+          context
+              .read<CuplivoIncrementalBackupProvider>()
+              .onAppBackgroundOrClose(),
+        );
+      } catch (_) {}
     }
   }
 

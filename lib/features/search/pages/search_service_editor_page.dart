@@ -2541,8 +2541,7 @@ class _SearchResultRow extends StatelessWidget {
 
   static Future<void> _openUrl(Uri uri) async {
     try {
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!opened) await launchUrl(uri);
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
       // The visible URL remains selectable through the platform text menu.
     }

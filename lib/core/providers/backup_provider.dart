@@ -53,6 +53,10 @@ class BackupProvider extends ChangeNotifier {
   Future<bool> backup(
     WebDavConfig cfg, {
     String? password,
+    bool bypassEncryptionPreference = false,
+    bool stripSecretsWhenUnencrypted = true,
+    DateTime? incrementalSinceUtc,
+    String? archiveNameOverride,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
   }) async {
@@ -63,6 +67,10 @@ class BackupProvider extends ChangeNotifier {
       await _dataSync.backupToWebDav(
         cfg,
         password: password,
+        bypassEncryptionPreference: bypassEncryptionPreference,
+        stripSecretsWhenUnencrypted: stripSecretsWhenUnencrypted,
+        incrementalSinceUtc: incrementalSinceUtc,
+        archiveNameOverride: archiveNameOverride,
         onProgress: onProgress,
         cancelToken: cancelToken,
       );
@@ -82,6 +90,8 @@ class BackupProvider extends ChangeNotifier {
     WebDavConfig cfg,
     BackupFileItem item, {
     RestoreMode mode = RestoreMode.overwrite,
+    DateTime? restoreAfterUtc,
+    bool skipSettingsRestore = false,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
     bool allowUnverifiedForwardCompatible = false,
@@ -96,6 +106,8 @@ class BackupProvider extends ChangeNotifier {
         cfg,
         item,
         mode: mode,
+        restoreAfterUtc: restoreAfterUtc,
+        skipSettingsRestore: skipSettingsRestore,
         onProgress: onProgress,
         cancelToken: cancelToken,
         allowUnverifiedForwardCompatible: allowUnverifiedForwardCompatible,
@@ -123,6 +135,9 @@ class BackupProvider extends ChangeNotifier {
       cancelToken: cancelToken,
     );
   }
+
+  Future<void> deleteItem(WebDavConfig cfg, BackupFileItem item) =>
+      _dataSync.deleteWebDavBackupFile(cfg, item);
 
   Future<List<BackupFileItem>> deleteAndReload(
     WebDavConfig cfg,

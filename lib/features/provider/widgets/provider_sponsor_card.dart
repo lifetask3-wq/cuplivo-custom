@@ -219,10 +219,7 @@ class ProviderSponsorCard extends StatelessWidget {
   Future<void> _openLink(String url) async {
     final uri = Uri.parse(url);
     try {
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (!opened) await launchUrl(uri);
-    } catch (_) {
-      await launchUrl(uri);
-    }
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
   }
 }

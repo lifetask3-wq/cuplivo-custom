@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/providers/sync_provider.dart';
+import '../../backup/widgets/p2p_sync_paused_banner.dart';
 import '../../../core/services/sync/sync_device_name.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../l10n/app_localizations.dart';
@@ -155,6 +156,7 @@ class _SyncPanelBodyState extends State<SyncPanelBody> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const P2pSyncPausedBanner(),
         _SectionHeader(text: l10n.remoteSyncThisDevice),
         SectionCard(
           crossAxisAlignment: CrossAxisAlignment.stretch,

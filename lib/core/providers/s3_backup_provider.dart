@@ -9,6 +9,7 @@ import '../models/backup.dart';
 import '../services/backup/backup_cancel_token.dart';
 import '../services/backup/backup_encryption.dart';
 import '../services/backup/backup_task_progress.dart';
+import '../services/backup/cuplivo_incremental_backup_logic.dart';
 import '../services/backup/data_sync.dart';
 import '../services/backup/s3_client.dart';
 import '../services/backup/backup_staging.dart';
@@ -82,6 +83,10 @@ class S3BackupProvider extends ChangeNotifier {
   Future<bool> backup(
     S3Config cfg, {
     String? password,
+    bool bypassEncryptionPreference = false,
+    bool stripSecretsWhenUnencrypted = true,
+    DateTime? incrementalSinceUtc,
+    String? archiveNameOverride,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
   }) async {
@@ -93,9 +98,39 @@ class S3BackupProvider extends ChangeNotifier {
       file = await _dataSync.prepareBackupFile(
         _scopeAsWebdavConfig(cfg),
         password: password,
+        bypassEncryptionPreference: bypassEncryptionPreference,
+        stripSecretsWhenUnencrypted: stripSecretsWhenUnencrypted,
+        incrementalSinceUtc: incrementalSinceUtc,
+        archiveNameOverride: archiveNameOverride,
         onProgress: onProgress,
         cancelToken: cancelToken,
       );
+      final newBackupBytes = await file.length();
+      final List<BackupFileItem> existingItems;
+      try {
+        existingItems = await _client.listObjects(
+          cfg,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+        );
+      } catch (e) {
+        if (e is BackupCancelledException) rethrow;
+        throw CuplivoServerStorageLimitException(
+          'Backup blocked: could not verify server storage usage against the 9.6 GB limit ($e)',
+        );
+      }
+      final existingTotalBytes =
+          CuplivoIncrementalBackupLogic.sumBackupSizesBytes(
+            existingItems.map((item) => item.size),
+          );
+      final storageCheck =
+          CuplivoIncrementalBackupLogic.checkServerStorageLimit(
+            existingTotalBytes: existingTotalBytes,
+            newBackupBytes: newBackupBytes,
+          );
+      if (!storageCheck.allowed) {
+        throw CuplivoServerStorageLimitException(storageCheck.errorMessage!);
+      }
       final prefix = _normalizePrefix(cfg.prefix);
       final key = '$prefix${p.basename(file.path)}';
       // Use file-stream upload to avoid loading entire ZIP into memory.
@@ -135,6 +170,8 @@ class S3BackupProvider extends ChangeNotifier {
     S3Config cfg,
     BackupFileItem item, {
     RestoreMode mode = RestoreMode.overwrite,
+    DateTime? restoreAfterUtc,
+    bool skipSettingsRestore = false,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
     ForwardCompatibilityPrompt? onForwardCompatibility,
@@ -160,6 +197,8 @@ class S3BackupProvider extends ChangeNotifier {
         file,
         _scopeAsWebdavConfig(cfg),
         mode: mode,
+        restoreAfterUtc: restoreAfterUtc,
+        skipSettingsRestore: skipSettingsRestore,
         onProgress: onProgress,
         cancelToken: cancelToken,
         onForwardCompatibility: onForwardCompatibility,
@@ -181,6 +220,11 @@ class S3BackupProvider extends ChangeNotifier {
       _busy = false;
       notifyListeners();
     }
+  }
+
+  Future<void> deleteItem(S3Config cfg, BackupFileItem item) async {
+    final key = _keyFromItem(item);
+    await _client.deleteObject(cfg, key: key);
   }
 
   Future<List<BackupFileItem>> deleteAndReload(

@@ -51,7 +51,6 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart' show sha256;
 import '../../home/widgets/file_processing_indicator.dart';
 import '../pages/image_viewer_page.dart';
-import '../../browser/browser_navigation.dart';
 import '../../browser/widgets/browser_page_card.dart';
 import '../../browser/widgets/browser_favicon.dart';
 import '../../../core/services/browser/browser_service.dart';
@@ -892,22 +891,12 @@ void _showBrowserStepDetail(
   );
   // The detail route may outlive the source row as streaming/collapse or
   // list virtualization removes it. Navigate through the route's stable host.
-  final navigator = Navigator.of(context, rootNavigator: true);
   _showToolDetail(
     context,
     part,
     header: _BrowserStepDetailHeader(
       action: action,
-      onOpen: () {
-        if (!navigator.mounted) return;
-        unawaited(
-          openBrowserPage(
-            navigator.context,
-            conversationId: conversationId,
-            tabId: action.tabId,
-          ),
-        );
-      },
+      onOpen: () {},
     ),
   );
 }
@@ -1014,38 +1003,7 @@ class _BrowserStepDetailHeader extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Flexible(
-                  fit: FlexFit.tight,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: ListenableBuilder(
-                      listenable: BrowserService.instance,
-                      builder: (context, _) {
-                        final exists = BrowserService.instance.tabs.any(
-                          (tab) => tab.id == action.tabId,
-                        );
-                        return TextButton.icon(
-                          key: const ValueKey('browser-step-detail-open'),
-                          icon: const Icon(Lucide.AppWindow, size: 15),
-                          label: Text(
-                            exists
-                                ? l.browserOpenThisPage
-                                : l.browserErrTabClosed,
-                          ),
-                          onPressed: !exists
-                              ? null
-                              : () async {
-                                  final closed = await Navigator.of(
-                                    context,
-                                  ).maybePop();
-                                  if (closed) onOpen();
-                                },
-                        );
-                      },
-                    ),
-                  ),
-                ),
+
               ],
             ),
           ),
@@ -8294,23 +8252,7 @@ class _ToolCallItemState extends State<_ToolCallItem> {
               const SizedBox(height: 8),
               WorkspaceStepBody(view: workspace),
             ],
-            if (widget.part.toolName == LocalToolNames.browser)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  icon: const Icon(LucideIcons.appWindow, size: 16),
-                  label: Text(l10n.browserOpen),
-                  onPressed: () => openBrowserPage(
-                    context,
-                    conversationId: widget.conversationId,
-                    tabId: BrowserToolAction(
-                      id: widget.part.id,
-                      arguments: widget.part.arguments,
-                      metadata: widget.part.metadata,
-                    ).tabId,
-                  ),
-                ),
-              ),
+
             if (ttsText.isNotEmpty) ...[
               const SizedBox(height: 8),
               _buildTextToSpeechReplayRow(

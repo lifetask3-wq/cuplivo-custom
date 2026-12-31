@@ -21,6 +21,7 @@ class InstalledReleaseNotesButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (UpdateProvider.officialUpdatesDisabled) return const SizedBox.shrink();
     final u = context.watch<UpdateProvider?>();
     if (u == null || u.visible || u.currentVersion.isEmpty) {
       return const SizedBox.shrink();
@@ -53,6 +54,7 @@ class UpdateSettingsSection extends StatelessWidget {
   const UpdateSettingsSection({super.key});
   @override
   Widget build(BuildContext context) {
+    if (UpdateProvider.officialUpdatesDisabled) return const SizedBox.shrink();
     final u = context.watch<UpdateProvider?>();
     if (u == null) return const SizedBox.shrink();
     final l = AppLocalizations.of(context)!;

@@ -122,6 +122,9 @@ typedef GenUiSnapshotReader =
     Iterable<UiSurfaceSnapshot> Function(List<ChatMessage> messages);
 
 class ChatService extends ChangeNotifier {
+  /// Invoked whenever the user sends a persisted chat message (1-on-1, group,
+  /// or direct addMessage). Wired to CuplivoIncrementalBackupProvider.
+  static VoidCallback? onUserMessageSent;
   ChatService({
     ChatDatabaseGateway? databaseGateway,
     ChatDatabaseRepository? existingRepository,
@@ -4476,6 +4479,9 @@ class ChatService extends ChangeNotifier {
 
     notifyListeners();
     if (promotedDraft) _syncProactiveCareAlarm(conversationId);
+    if (!temporary && role == 'user') {
+      onUserMessageSent?.call();
+    }
     return message;
   });
 
@@ -4524,6 +4530,7 @@ class ChatService extends ChangeNotifier {
       uiContext: uiContext,
     );
     await _publishGenerationBegin(result);
+    onUserMessageSent?.call();
     return result;
   });
 
@@ -4580,6 +4587,7 @@ class ChatService extends ChangeNotifier {
     _bumpContextRevision(conversationId);
     await loadContextOperations(conversationId, refresh: true);
     notifyListeners();
+    onUserMessageSent?.call();
     return published;
   });
 

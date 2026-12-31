@@ -52,7 +52,9 @@ import 'restore_bundle_preparation.dart';
 import 'restore_durability.dart';
 import 'restore_workspace_lock.dart';
 import 'restore_business_lease.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'backup_staging.dart';
+import 'cuplivo_incremental_backup_logic.dart';
 import 'backup_partials.dart';
 import 'backup_archive_naming.dart';
 import 'backup_cancel_token.dart';
@@ -291,6 +293,22 @@ typedef _BackupDatabaseSource =
     Future<ChatDatabaseSnapshotInfo> Function(File destination);
 
 class DataSync {
+  /// Invoked after ANY restore (WebDAV, S3, local file, local snapshot, or
+  /// restore-by-date) commits successfully. Wired to [SyncProvider.pauseAfterRestore].
+  static Future<void> Function()? onRestoreCommitted;
+
+  static Future<void> _notifyRestoreCommitted() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(
+        CuplivoBackupLocalKeys.p2pSyncPausedAfterRestore,
+        true,
+      );
+    } catch (_) {}
+    try {
+      await onRestoreCommitted?.call();
+    } catch (_) {}
+  }
   static const _backupFormat = 'kelivo-backup';
   static const _backupFormatVersion = BackupArchiveFormat.current;
 
@@ -797,6 +815,10 @@ class DataSync {
     WebDavConfig cfg, {
     String? password,
     bool recovery = false,
+    bool bypassEncryptionPreference = false,
+    bool stripSecretsWhenUnencrypted = true,
+    DateTime? incrementalSinceUtc,
+    String? archiveNameOverride,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
   }) async {
@@ -808,9 +830,11 @@ class DataSync {
     // an encrypted backup into a plaintext export or upload.
     await businessPreferences?.load();
     if (password == null &&
+        !bypassEncryptionPreference &&
         businessPreferences?.getBool('backup_encryption_enabled_v1') == true) {
       throw const FormatException('backup_password_required');
     }
+    final shouldStripSecrets = password == null && stripSecretsWhenUnencrypted;
     final algorithm = BackupEncryptionAlgorithm.fromPreference(
       businessPreferences?.get(BackupEncryptionAlgorithm.preferenceKey),
     );
@@ -828,6 +852,7 @@ class DataSync {
         businessRepository,
         scope: cfg.scope,
         target: requested,
+        stripSecrets: shouldStripSecrets,
       ),
       snapshotDatabase: (destination) =>
           chatService.createBackupDatabaseSnapshot(
@@ -836,6 +861,9 @@ class DataSync {
             onProgress: onProgress,
             cancelToken: cancelToken,
           ),
+      stripSecretsFromDatabase: shouldStripSecrets,
+      incrementalSinceUtc: incrementalSinceUtc,
+      archiveNameOverride: archiveNameOverride,
       onProgress: onProgress,
       cancelToken: cancelToken,
     );
@@ -910,6 +938,9 @@ class DataSync {
     BackupTarget target = BackupTarget.cuplivo,
     required _BackupSettingsSource exportSettings,
     required _BackupDatabaseSource snapshotDatabase,
+    bool stripSecretsFromDatabase = false,
+    DateTime? incrementalSinceUtc,
+    String? archiveNameOverride,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
   }) async {
@@ -917,7 +948,8 @@ class DataSync {
     final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-');
     // The archive is named for the reader it is written for; a crash leaves a
     // staging directory with the same name, swept by the same prefix rule.
-    final archiveName = BackupArchiveNaming.fileNameFor(target, timestamp);
+    final archiveName =
+        archiveNameOverride ?? BackupArchiveNaming.fileNameFor(target, timestamp);
     final workDir = await BackupStaging.createDirectory(
       p.basenameWithoutExtension(archiveName),
     );
@@ -973,6 +1005,7 @@ class DataSync {
       ChatDatabaseSnapshotInfo? snapshotInfo;
       var publishedDraftFiles = <String>{};
       var publishedCreationFiles = const <String>{};
+      var incrementalReferencedAssets = const <String>{};
       final creationsOnly =
           !includeChats &&
           scope.includes(BackupCategory.creations) &&
@@ -1014,6 +1047,25 @@ class DataSync {
           await ChatDatabaseRepository.normalizeSnapshotJournal(databaseFile);
         } else {
           snapshotInfo = await snapshotDatabase(databaseFile);
+          if (stripSecretsFromDatabase) {
+            CuplivoIncrementalBackupLogic.stripSecretsFromBackupDatabase(
+              databaseFile,
+            );
+          }
+          if (incrementalSinceUtc != null) {
+            final pruned =
+                CuplivoIncrementalBackupLogic.pruneSnapshotDatabaseByTime(
+                  databaseFile,
+                  cutoffUtc: incrementalSinceUtc,
+                  strictlyAfter: true,
+                );
+            snapshotInfo = (
+              schemaVersion: snapshotInfo.schemaVersion,
+              conversationCount: pruned.conversationCount,
+              messageCount: pruned.messageCount,
+            );
+            incrementalReferencedAssets = pruned.referencedAssetPaths;
+          }
           publishedDraftFiles = _publishedDraftFilesFrom(databaseFile);
           final hasCreations = await _sanitizeBackupDatabase(
             databaseFile,
@@ -1095,6 +1147,8 @@ class DataSync {
           assetRootPaths: assetRootPaths,
           publishedDraftFiles: publishedDraftFiles,
           publishedCreationFiles: publishedCreationFiles,
+          incrementalSinceUtc: incrementalSinceUtc,
+          incrementalReferencedAssets: incrementalReferencedAssets,
         ),
         cancelToken: cancelToken,
         onProgress: onProgress,
@@ -1370,6 +1424,8 @@ class DataSync {
     assetRootPaths: args.assetRootPaths,
     publishedDraftFiles: args.publishedDraftFiles,
     publishedCreationFiles: args.publishedCreationFiles,
+    incrementalSinceUtc: args.incrementalSinceUtc,
+    incrementalReferencedAssets: args.incrementalReferencedAssets,
     ctx: ctx,
   );
 
@@ -1460,6 +1516,8 @@ class DataSync {
     required Map<String, String> assetRootPaths,
     Set<String> publishedDraftFiles = const {},
     Set<String> publishedCreationFiles = const {},
+    DateTime? incrementalSinceUtc,
+    Set<String> incrementalReferencedAssets = const {},
     BackupIsolateContext? ctx,
   }) {
     if (includeChats != (databasePath != null && snapshotInfo != null)) {
@@ -1518,6 +1576,26 @@ class DataSync {
             final uri =
                 'kelivo-file:///${p.split(relative).map(Uri.encodeComponent).join('/')}';
             if (!publishedDraftFiles.contains(uri)) continue;
+          }
+          if (incrementalSinceUtc != null) {
+            final relUnderAppData = _zipEntryName(
+              p.join(name, p.relative(file.path, from: root)),
+            );
+            final isReferenced = incrementalReferencedAssets.contains(
+              relUnderAppData,
+            );
+            if (!isReferenced) {
+              DateTime? mtime;
+              try {
+                mtime = file.lastModifiedSync().toUtc();
+              } on FileSystemException {
+                recordUnreadable(name, file.path);
+                continue;
+              }
+              if (!mtime.isAfter(incrementalSinceUtc)) {
+                continue;
+              }
+            }
           }
           try {
             final size = file.lengthSync();
@@ -2011,12 +2089,20 @@ class DataSync {
   Future<void> backupToWebDav(
     WebDavConfig cfg, {
     String? password,
+    bool bypassEncryptionPreference = false,
+    bool stripSecretsWhenUnencrypted = true,
+    DateTime? incrementalSinceUtc,
+    String? archiveNameOverride,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
   }) async {
     final file = await prepareBackupFile(
       cfg,
       password: password,
+      bypassEncryptionPreference: bypassEncryptionPreference,
+      stripSecretsWhenUnencrypted: stripSecretsWhenUnencrypted,
+      incrementalSinceUtc: incrementalSinceUtc,
+      archiveNameOverride: archiveNameOverride,
       onProgress: onProgress,
       cancelToken: cancelToken,
     );
@@ -2024,6 +2110,32 @@ class DataSync {
       await _ensureCollection(cfg, cancelToken: cancelToken);
       if (cancelToken?.isCancelled == true) {
         throw const BackupCancelledException();
+      }
+      final newBackupBytes = await file.length();
+      final List<BackupFileItem> existingItems;
+      try {
+        existingItems = await listBackupFiles(
+          cfg,
+          onProgress: onProgress,
+          cancelToken: cancelToken,
+        );
+      } catch (e) {
+        if (e is BackupCancelledException) rethrow;
+        throw CuplivoServerStorageLimitException(
+          'Backup blocked: could not verify server storage usage against the 9.6 GB limit ($e)',
+        );
+      }
+      final existingTotalBytes =
+          CuplivoIncrementalBackupLogic.sumBackupSizesBytes(
+            existingItems.map((item) => item.size),
+          );
+      final storageCheck =
+          CuplivoIncrementalBackupLogic.checkServerStorageLimit(
+            existingTotalBytes: existingTotalBytes,
+            newBackupBytes: newBackupBytes,
+          );
+      if (!storageCheck.allowed) {
+        throw CuplivoServerStorageLimitException(storageCheck.errorMessage!);
       }
       final finalName = p.basename(file.path);
       final name = '$finalName.partial';
@@ -2388,6 +2500,8 @@ class DataSync {
     WebDavConfig cfg,
     BackupFileItem item, {
     RestoreMode mode = RestoreMode.overwrite,
+    DateTime? restoreAfterUtc,
+    bool skipSettingsRestore = false,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
     bool allowUnverifiedForwardCompatible = false,
@@ -2438,6 +2552,8 @@ class DataSync {
         file,
         cfg,
         mode: mode,
+        restoreAfterUtc: restoreAfterUtc,
+        skipSettingsRestore: skipSettingsRestore,
         onProgress: onProgress,
         cancelToken: cancelToken,
         allowUnverifiedForwardCompatible: allowUnverifiedForwardCompatible,
@@ -2540,6 +2656,8 @@ class DataSync {
     File file,
     WebDavConfig cfg, {
     RestoreMode mode = RestoreMode.overwrite,
+    DateTime? restoreAfterUtc,
+    bool skipSettingsRestore = false,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
     bool allowUnverifiedForwardCompatible = false,
@@ -2604,10 +2722,13 @@ class DataSync {
         readable,
         cfg,
         mode: mode,
+        restoreAfterUtc: restoreAfterUtc,
+        skipSettingsRestore: skipSettingsRestore,
         onProgress: onProgress,
         cancelToken: cancelToken,
         allowUnverifiedForwardCompatible: allowUnverified,
       );
+      await _notifyRestoreCommitted();
     } catch (error) {
       failure = error;
       rethrow;
@@ -3286,6 +3407,8 @@ class DataSync {
     required Set<String> assetRoots,
     Set<String> overwriteRoots = const {},
     Map<String, String> remappedConversationIds = const {},
+    DateTime? onlyAfterUtc,
+    Set<String>? alwaysIncludeRelativePaths,
   }) async {
     for (final name in assetRoots) {
       final src = Directory(p.join(payloadDirectory.path, name));
@@ -3299,6 +3422,17 @@ class DataSync {
         await dst.create(recursive: true);
         for (final ent in src.listSync(recursive: true)) {
           if (ent is! File) continue;
+          if (onlyAfterUtc != null) {
+            final relUnderRoot = _zipEntryName(
+              p.join(name, p.relative(ent.path, from: src.path)),
+            );
+            final referenced =
+                alwaysIncludeRelativePaths?.contains(relUnderRoot) ?? false;
+            if (!referenced) {
+              final mtime = ent.lastModifiedSync().toUtc();
+              if (mtime.isBefore(onlyAfterUtc)) continue;
+            }
+          }
           final segments = p.split(p.relative(ent.path, from: src.path));
           if (name == 'sessions' && segments.length > 1) {
             segments[0] = remappedConversationIds[segments[0]] ?? segments[0];
@@ -3836,6 +3970,7 @@ class DataSync {
     BusinessRepository repository, {
     BackupScope scope = const BackupScope(),
     BackupTarget target = BackupTarget.cuplivo,
+    bool stripSecrets = false,
   }) async {
     final exported = BusinessSettingsRouter.exportSnapshotWithRowIds(
       BackupPortability.portable(await repository.readSnapshot()),
@@ -3846,8 +3981,13 @@ class DataSync {
     );
     settings.removeWhere((key, _) => BackupSettingsValidator.shouldIgnore(key));
     BackupSettingsValidator.retainCloudAsrForExport(settings);
+    final finalSettings = stripSecrets
+        ? CuplivoIncrementalBackupLogic.stripSecretsFromExportedSettings(
+            settings,
+          )
+        : settings;
     return (
-      settingsJson: jsonEncode(settings),
+      settingsJson: jsonEncode(finalSettings),
       entityRowIds: withoutUnreadableEntityKeys(
         BackupContentFilter.select(exported.entityRowIds, scope),
         target,
@@ -3955,10 +4095,13 @@ class DataSync {
     File file,
     WebDavConfig cfg, {
     RestoreMode mode = RestoreMode.overwrite,
+    DateTime? restoreAfterUtc,
+    bool skipSettingsRestore = false,
     BackupProgressSink? onProgress,
     BackupCancelToken? cancelToken,
     bool allowUnverifiedForwardCompatible = false,
   }) async {
+    Set<String>? dateRestoreReferencedAssets;
     _lastMergeReport = null;
     // Extract to temp using file-stream decoding to avoid loading the full ZIP
     // into RAM (the old approach called file.readAsBytes() which for a 600-800 MB
@@ -4113,8 +4256,9 @@ class DataSync {
           return;
         }
         if (restoreChats) {
+          final extractedDb = File(p.join(extractDir.path, _databaseEntryName));
           await _sanitizeBackupDatabase(
-            File(p.join(extractDir.path, _databaseEntryName)),
+            extractedDb,
             scope: scope,
             // This archive's settings half is the same `settings` map the merge
             // below imports. When it carries the library, the database's copy of
@@ -4122,9 +4266,18 @@ class DataSync {
             // exported both would otherwise list every template twice.
             libraryInSettings: _settingsCarryCompressionLibrary(settings),
           );
+          if (restoreAfterUtc != null) {
+            final pruned =
+                CuplivoIncrementalBackupLogic.pruneSnapshotDatabaseByTime(
+                  extractedDb,
+                  cutoffUtc: restoreAfterUtc,
+                  strictlyAfter: false,
+                );
+            dateRestoreReferencedAssets = pruned.referencedAssetPaths;
+          }
           beginNonCancellableCommit();
           _lastMergeReport = await chatService.mergeDatabaseSnapshot(
-            File(p.join(extractDir.path, _databaseEntryName)),
+            extractedDb,
           );
           // Chats-only: never leave local attachments marked available when
           // files were not restored (path collision on target is insufficient).
@@ -4135,13 +4288,15 @@ class DataSync {
             );
           }
         }
-        pendingBusinessRestore = () => businessRestore.merge(
-          settings,
-          scope: scope,
-          preserveExplicitEmptyInstructionList:
-              preserveExplicitEmptyInstructionList,
-          entityRowIds: entityRowIds,
-        );
+        pendingBusinessRestore = skipSettingsRestore
+            ? null
+            : () => businessRestore.merge(
+                settings,
+                scope: scope,
+                preserveExplicitEmptyInstructionList:
+                    preserveExplicitEmptyInstructionList,
+                entityRowIds: entityRowIds,
+              );
         if (!restoreChats) {
           beginNonCancellableCommit();
           if (restoreFiles) {
@@ -4158,7 +4313,9 @@ class DataSync {
               restoreFiles: selectedAssetRoots.contains('generations'),
             );
           }
-          await _runLiveBusinessRestore(pendingBusinessRestore);
+          if (pendingBusinessRestore != null) {
+            await _runLiveBusinessRestore(pendingBusinessRestore);
+          }
           return;
         }
       }
@@ -4230,12 +4387,14 @@ class DataSync {
             });
           }
         } else {
-          // Merge mode: Only copy non-existing files
+          // Merge mode: Only copy non-existing files (and filter by date/refs on date-restore)
           await _restoreAssetDirectories(
             restorePayloadDirectory,
             assetRoots: selectedAssetRoots.difference({'generations'}),
             remappedConversationIds:
                 _lastMergeReport?.remappedConversationIds ?? const {},
+            onlyAfterUtc: restoreAfterUtc,
+            alwaysIncludeRelativePaths: dateRestoreReferencedAssets,
           );
         }
       }
@@ -4542,6 +4701,8 @@ class _BackupPackArgs {
     required this.assetRootPaths,
     this.publishedDraftFiles = const {},
     this.publishedCreationFiles = const {},
+    this.incrementalSinceUtc,
+    this.incrementalReferencedAssets = const {},
   });
 
   final String outPath;
@@ -4565,6 +4726,8 @@ class _BackupPackArgs {
   final Map<String, String> assetRootPaths;
   final Set<String> publishedDraftFiles;
   final Set<String> publishedCreationFiles;
+  final DateTime? incrementalSinceUtc;
+  final Set<String> incrementalReferencedAssets;
 }
 
 // Keep source failures distinct from ZIP destination failures (e.g. disk full).

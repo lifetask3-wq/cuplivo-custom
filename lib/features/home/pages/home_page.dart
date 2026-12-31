@@ -29,7 +29,6 @@ import '../services/tool_approval_service.dart';
 import '../../chat/widgets/compress_context_options_dialog.dart';
 import '../../chat/widgets/context_operation_actions.dart';
 import '../../chat/widgets/context_compression_status.dart';
-import '../../browser/browser_navigation.dart';
 import 'package:Cuplivo/shared/text_input/message_editing_controller.dart';
 import '../../chat/controllers/quote_editing_controller.dart';
 import '../../chat/widgets/quote_interaction_scope.dart';
@@ -41,6 +40,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart'
     show kIsWeb, mapEquals, setEquals, ValueListenable;
 import 'package:flutter/material.dart';
+import '../../backup/widgets/p2p_sync_paused_banner.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, Clipboard, ClipboardData;
 import '../../../shared/widgets/desktop_file_drop_target.dart';
@@ -1567,9 +1567,19 @@ class _HomePageState extends State<HomePage>
               ),
             ),
           );
-          return FadeTransition(
-            opacity: _controller.convoFade,
-            child: _wrapMessageJumpTransition(content),
+          return Stack(
+            children: [
+              FadeTransition(
+                opacity: _controller.convoFade,
+                child: _wrapMessageJumpTransition(content),
+              ),
+              Positioned(
+                top: topContentPadding,
+                left: 12,
+                right: 12,
+                child: const P2pSyncPausedBanner(margin: EdgeInsets.zero),
+              ),
+            ],
           );
         },
       ),
@@ -2282,11 +2292,6 @@ class _HomePageState extends State<HomePage>
       onPickCamera: _controller.onPickCamera,
       onPickPhotos: _controller.onPickPhotos,
       onUploadFiles: _controller.onPickFiles,
-      onOpenBrowser: () => openBrowserPage(
-        context,
-        conversationId: _controller.currentConversation?.id,
-        assistantId: context.read<AssistantProvider>().currentAssistantId,
-      ),
       onToggleLearningMode: _openInstructionInjectionPopover,
       onOpenWorldBook: _openWorldBookPopover,
       onLongPressLearning: _showLearningPromptSheet,

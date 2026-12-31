@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../../shared/utils/html_preview_sandbox.dart';
 
 class HtmlPreviewPage extends StatefulWidget {
   const HtmlPreviewPage({super.key, required this.html});
@@ -18,7 +19,17 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   void initState() {
     super.initState();
     _controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.unrestricted);
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            if (!HtmlPreviewSandbox.isAllowedNavigationUrl(request.url)) {
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
+        ),
+      );
   }
 
   @override
@@ -37,7 +48,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   Future<void> _loadHtml() async {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final html = _wrapIfNeeded(widget.html, isDark: isDark);
-    await _controller.loadHtmlString(html);
+    await _controller.loadHtmlString(HtmlPreviewSandbox.applyStrictCsp(html));
   }
 
   String _wrapIfNeeded(String input, {required bool isDark}) {

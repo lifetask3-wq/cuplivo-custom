@@ -12,7 +12,6 @@ import '../../../shared/widgets/ios_tactile.dart';
 import '../../../theme/app_font_weights.dart';
 import '../../../theme/app_semantic_colors.dart';
 import '../../chat/widgets/chat_surface.dart';
-import '../browser_navigation.dart';
 import '../models/browser_tool_presentation.dart';
 import 'browser_favicon.dart';
 
@@ -194,17 +193,7 @@ class _BrowserStepGroupBodyState extends State<BrowserStepGroupBody> {
       enable: failed && failure!.error.contains('browser_agent_disabled'),
       lite: widget.lite,
       service: _browser,
-      onTap: () {
-        if (widget.onOpen case final open?) {
-          open(previewId ?? lastTabId);
-        } else {
-          openBrowserPage(
-            context,
-            conversationId: widget.conversationId,
-            tabId: previewId ?? lastTabId,
-          );
-        }
-      },
+      onTap: () {},
     );
   }
 

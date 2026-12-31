@@ -4,6 +4,8 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../services/backup/cuplivo_incremental_backup_logic.dart';
 
 import '../../utils/app_directories.dart';
 import '../database/business_preferences.dart';
@@ -525,8 +527,66 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// even on a first-time device: the pairing dialogs await `start()` and then
   /// need a live listener (a PIN window and an address to show in the QR), and a
   /// resume or a panel opening calls it to repair a listener that is down.
+  bool _pausedAfterRestore = false;
+  bool _pauseFlagLoaded = false;
+
+  /// True after any backup restore until the user explicitly taps the resume
+  /// banner/button. Never cleared automatically on restart or resume.
+  bool get pausedAfterRestore => _pausedAfterRestore;
+
+  Future<void> _ensurePauseFlagLoaded() async {
+    if (_pauseFlagLoaded) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved =
+          prefs.getBool(CuplivoBackupLocalKeys.p2pSyncPausedAfterRestore) ??
+          false;
+      _pauseFlagLoaded = true;
+      if (saved != _pausedAfterRestore) {
+        _pausedAfterRestore = saved;
+        _notify();
+      }
+    } catch (_) {
+      _pauseFlagLoaded = true;
+    }
+  }
+
+  /// Automatically called when any backup restore finishes. Persists the paused
+  /// flag and immediately stops the tailcat P2P sync listener, engine, and timers.
+  Future<void> pauseAfterRestore() async {
+    _pausedAfterRestore = true;
+    _pauseFlagLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(
+        CuplivoBackupLocalKeys.p2pSyncPausedAfterRestore,
+        true,
+      );
+    } catch (_) {}
+    _notify();
+    await stop();
+  }
+
+  /// User-initiated resume after a backup restore. Clears the persisted pause
+  /// flag and restarts the tailcat P2P sync listener.
+  Future<void> resumeAfterRestore() async {
+    _pausedAfterRestore = false;
+    _pauseFlagLoaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(
+        CuplivoBackupLocalKeys.p2pSyncPausedAfterRestore,
+        false,
+      );
+    } catch (_) {}
+    _notify();
+    await start();
+  }
+
   Future<void> start() async {
     if (kIsWeb || _disposed || _resetInFlight) return;
+    await _ensurePauseFlagLoaded();
+    if (_pausedAfterRestore) return;
     final isLaunchStart = !_launchStartSeen;
     _launchStartSeen = true;
     if (!_initialized) {
@@ -579,6 +639,8 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// opt-in.
   Future<void> ensureListening() async {
     if (kIsWeb || _disposed || _resetInFlight) return;
+    await _ensurePauseFlagLoaded();
+    if (_pausedAfterRestore) return;
     if (!_initialized) {
       await start();
       if (_disposed || !_initialized || started) return;
@@ -968,6 +1030,8 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// (that is what opening the panel and the pairing dialog are for).
   Future<void> _repairListener() async {
     if (_disposed || started) return;
+    await _ensurePauseFlagLoaded();
+    if (_pausedAfterRestore) return;
     if (!_initialized) {
       await start();
       return;
@@ -1009,6 +1073,7 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// the listener is not up: the QR carries the device's tailcat address, which
   /// exists only while the service runs.
   String? openPairing() {
+    if (_pausedAfterRestore) return null;
     final engine = _engine;
     if (engine == null) return null;
     return engine.openPairing();
@@ -1258,6 +1323,15 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
       // peer secrets into memory, and a deletion after it would leave the old
       // pairings authenticating against a listener that no longer matches them.
       await _deleteAllPeers(store);
+      await _ensurePauseFlagLoaded();
+      if (_pausedAfterRestore) {
+        await service.stop();
+        _engine = null;
+        started = false;
+        startError = null;
+        _notify();
+        return;
+      }
       final rebuilt = await _buildEngine(service);
       final listener = await service.listen();
       await rebuilt.start(listener);
@@ -1313,7 +1387,9 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
     bool automatic = false,
     bool retryAttempt = false,
   }) async {
-    if (_disposed || busyDeviceIds.contains(deviceId)) return null;
+    if (_disposed || _pausedAfterRestore || busyDeviceIds.contains(deviceId)) {
+      return null;
+    }
     if (_engine == null) {
       // The listener may be down (a failed launch start, a service that stopped
       // itself): a manual round is the user asking, so repair before giving up.
@@ -1415,7 +1491,7 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// for a caller that wants to raise one summary of its own.
   Future<List<SyncSessionReport>> syncAllNow() async {
     final reports = <SyncSessionReport>[];
-    if (_disposed) return reports;
+    if (_disposed || _pausedAfterRestore) return reports;
     for (final peer in List<SyncPeerRecord>.of(peers)) {
       if (busyDeviceIds.contains(peer.deviceId)) continue;
       try {
@@ -1762,6 +1838,7 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
     // Desktop fires `resumed` on every window focus gain too; the global
     // throttle in [shouldAutoSyncNow] is what keeps that cheap.
     if (state == AppLifecycleState.resumed) {
+      if (_pausedAfterRestore) return;
       // A window that comes back is a window whose listener must be up: a tray
       // restore is the journey #1036 was reported from. Only a device that has
       // keys is repaired here — a first launch must not mint them.
@@ -1787,7 +1864,9 @@ class SyncProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// only a repair that fails leaves the round unrun (the next trigger retries,
   /// and the panel shows the scrubbed reason in the meantime).
   Future<void> autoSyncRound() async {
-    if (_disposed || peers.isEmpty || _autoRoundRunning) return;
+    if (_disposed || _pausedAfterRestore || peers.isEmpty || _autoRoundRunning) {
+      return;
+    }
     if (!shouldAutoSyncNow(DateTime.now(), _lastAutoSyncAt)) return;
     _autoRoundRunning = true;
     try {

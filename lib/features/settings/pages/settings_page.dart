@@ -24,6 +24,7 @@ import 'sponsor_page.dart';
 import 'log_viewer_page.dart';
 import '../../search/pages/search_services_page.dart';
 import '../../backup/pages/backup_page.dart';
+import '../../backup/widgets/p2p_sync_paused_banner.dart';
 import '../../quick_phrase/pages/quick_phrases_page.dart';
 import '../../instruction_injection/pages/instruction_injection_page.dart';
 import '../../world_book/pages/world_book_page.dart';
@@ -144,6 +145,8 @@ class SettingsPage extends StatelessWidget {
           onColorMode: pickThemeMode,
         ),
         children: [
+          const P2pSyncPausedBanner(),
+          const IncrementalBackupProgressCard(),
           if (!settings.hasAnyActiveModel)
             Material(
               color: cs.errorContainer.withValues(alpha: 0.30),
@@ -474,9 +477,7 @@ class SettingsPage extends StatelessWidget {
                 label: l10n.settingsPageDocs,
                 onTap: () async {
                   final uri = Uri.parse('https://kelivo.psycheas.top/');
-                  if (!await launchUrl(uri, mode: LaunchMode.platformDefault)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
                 },
               ),
               if (settings.requestLogEnabled ||
@@ -603,6 +604,16 @@ class _SyncSettingsSummary extends StatelessWidget {
     // provider, and a subtitle is never a reason to take the page down.
     final provider = context.watch<SyncProvider?>();
     if (provider == null) return const SizedBox.shrink();
+    if (provider.pausedAfterRestore) {
+      return Text(
+        'Paused after restore',
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: Theme.of(context).colorScheme.error,
+        ),
+      );
+    }
     // A running session is the most useful thing the row can say: the user
     // opening Settings while a first sync is moving files needs the phase, not
     // the freshness of the last one.

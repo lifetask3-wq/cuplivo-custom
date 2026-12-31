@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../l10n/app_localizations.dart';
+import '../utils/html_preview_sandbox.dart';
 
 class WebViewPage extends StatefulWidget {
   const WebViewPage({super.key, this.url, this.contentBase64});
@@ -34,6 +35,12 @@ class _WebViewPageState extends State<WebViewPage> {
       ..addJavaScriptChannel('Console', onMessageReceived: _onConsoleMessage)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (request) {
+            if (!HtmlPreviewSandbox.isAllowedNavigationUrl(request.url)) {
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
           onProgress: (p) {
             setState(() {
               _isLoading = p < 100;
@@ -81,13 +88,17 @@ class _WebViewPageState extends State<WebViewPage> {
     }
     final url = widget.url?.trim() ?? '';
     if (url.isNotEmpty) {
+      if (!HtmlPreviewSandbox.isAllowedNavigationUrl(url)) {
+        if (mounted) Navigator.of(context).maybePop();
+        return;
+      }
       await _controller.loadRequest(Uri.parse(url));
     } else {
       final data = widget.contentBase64 ?? '';
       final html = data.isEmpty
           ? '<!doctype html><html><body></body></html>'
           : utf8.decode(base64Decode(data));
-      await _controller.loadHtmlString(html);
+      await _controller.loadHtmlString(HtmlPreviewSandbox.applyStrictCsp(html));
     }
   }
 

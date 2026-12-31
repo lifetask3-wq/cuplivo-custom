@@ -103,9 +103,7 @@ class _SponsorPageState extends State<SponsorPage> {
                 label: l10n.sponsorPageAfdianTitle,
                 onTap: () async {
                   final uri = Uri.parse('https://afdian.com/a/kelivo');
-                  if (!await launchUrl(uri, mode: LaunchMode.platformDefault)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
                 },
               ),
               _iosDivider(context),
@@ -115,9 +113,7 @@ class _SponsorPageState extends State<SponsorPage> {
                 label: l10n.sponsorPageWeChatTitle,
                 onTap: () async {
                   final uri = Uri.parse(wechatQrUrl);
-                  if (!await launchUrl(uri, mode: LaunchMode.platformDefault)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
                 },
               ),
             ],

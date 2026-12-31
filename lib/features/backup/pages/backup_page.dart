@@ -14,6 +14,9 @@ import '../../../core/services/haptics.dart';
 import '../../../core/database/business_repository.dart';
 import '../../../core/models/backup.dart';
 import '../../../core/providers/backup_provider.dart';
+import '../../../core/providers/cuplivo_incremental_backup_provider.dart';
+import '../widgets/p2p_sync_paused_banner.dart';
+import 'cuplivo_backup_cleanup_page.dart';
 import '../../../core/providers/external_backup_auto_provider.dart';
 import '../widgets/external_backup_controls.dart';
 import '../../../core/providers/local_snapshot_provider.dart';
@@ -227,6 +230,81 @@ class _BackupPageState extends State<BackupPage> {
     label: AppLocalizations.of(context)!.backupPageImportBackupFile,
   );
 
+  Future<void> _onRestoreByDateTap(BuildContext context) async {
+    final inc = context.read<CuplivoIncrementalBackupProvider>();
+    final destinations = inc.configuredDestinations;
+    if (destinations.isEmpty) {
+      showAppSnackBar(
+        context,
+        message: 'Configure WebDAV or S3 first.',
+        type: NotificationType.info,
+      );
+      return;
+    }
+
+    CuplivoBackupDestination? dest = destinations.first;
+    if (destinations.length > 1) {
+      dest = await showDialog<CuplivoBackupDestination>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Choose backup source'),
+          children: [
+            SimpleDialogOption(
+              onPressed: () =>
+                  Navigator.of(ctx).pop(CuplivoBackupDestination.webdav),
+              child: const Text('WebDAV'),
+            ),
+            SimpleDialogOption(
+              onPressed: () =>
+                  Navigator.of(ctx).pop(CuplivoBackupDestination.s3),
+              child: const Text('S3'),
+            ),
+          ],
+        ),
+      );
+      if (dest == null || !context.mounted) return;
+    }
+
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: now,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(now.year + 1),
+      helpText: 'Restore everything after this date',
+    );
+    if (picked == null || !context.mounted) return;
+
+    try {
+      final res = await inc.restoreEverythingAfterDate(
+        destination: dest,
+        localDate: picked,
+      );
+      if (!context.mounted) return;
+      if (res.restoredBackupCount == 0) {
+        showAppSnackBar(
+          context,
+          message: 'No backups found on or after that date.',
+          type: NotificationType.info,
+        );
+      } else {
+        showAppSnackBar(
+          context,
+          message:
+              'Restored ${res.restoredBackupCount} backup(s). P2P sync has been paused.',
+          type: NotificationType.success,
+        );
+      }
+    } catch (e) {
+      if (!context.mounted) return;
+      showAppSnackBar(
+        context,
+        message: 'Restore failed: $e',
+        type: NotificationType.error,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -275,6 +353,88 @@ class _BackupPageState extends State<BackupPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
+          const P2pSyncPausedBanner(),
+          const IncrementalBackupProgressCard(),
+          Builder(
+            builder: (context) {
+              final inc = context.watch<CuplivoIncrementalBackupProvider>();
+              final lastUtc = inc.lastSuccessfulBackupUtc;
+              String lastText = 'Never backed up (next: Original Full)';
+              if (lastUtc != null) {
+                final loc = lastUtc.toLocal();
+                String two(int v) => v.toString().padLeft(2, '0');
+                lastText =
+                    'Last: ${loc.year}-${two(loc.month)}-${two(loc.day)} ${two(loc.hour)}:${two(loc.minute)} • ${inc.messagesSinceLastBackup} new msg(s)';
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  header('Incremental Backup & Restore', first: true),
+                  SectionCard(
+                    children: [
+                      ListTile(
+                        leading: Icon(Lucide.Upload, size: 20, color: cs.primary),
+                        title: Text(
+                          inc.hasOriginalFullBackup
+                              ? 'Run Incremental Backup Now'
+                              : 'Run Original Full Backup (OG)',
+                        ),
+                        subtitle: Text(lastText, style: const TextStyle(fontSize: 12)),
+                        trailing: const Icon(Lucide.ChevronRight, size: 18),
+                        enabled: !(inc.isRunning || busy || vm.busy || s3Vm.busy),
+                        onTap: inc.isRunning || busy || vm.busy || s3Vm.busy
+                            ? null
+                            : () async {
+                                final ok = await inc.runIncrementalBackup();
+                                if (!context.mounted) return;
+                                showAppSnackBar(
+                                  context,
+                                  message: ok
+                                      ? inc.statusLabel
+                                      : (inc.lastError ?? 'Backup failed'),
+                                  type: ok
+                                      ? NotificationType.success
+                                      : NotificationType.error,
+                                );
+                              },
+                      ),
+                      _iosDivider(context),
+                      ListTile(
+                        leading: Icon(Lucide.Trash2, size: 20, color: cs.primary),
+                        title: const Text('Cleanup Backups'),
+                        subtitle: const Text(
+                          'List WebDAV/S3 backups & delete old ones (protects newest & OG full)',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                        trailing: const Icon(Lucide.ChevronRight, size: 18),
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const CuplivoBackupCleanupPage(),
+                            ),
+                          );
+                        },
+                      ),
+                      _iosDivider(context),
+                      ListTile(
+                        leading: Icon(Lucide.Calendar, size: 20, color: cs.primary),
+                        title: const Text('Restore everything after this date'),
+                        subtitle: const Text(
+                          'Pick a date to restore chats, messages & attachments from that day onward',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                        trailing: const Icon(Lucide.ChevronRight, size: 18),
+                        enabled: !(inc.isRunning || busy || vm.busy || s3Vm.busy),
+                        onTap: inc.isRunning || busy || vm.busy || s3Vm.busy
+                            ? null
+                            : () => _onRestoreByDateTap(context),
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
           // Section 1: 备份管理
           header(l10n.backupPageBackupManagement, first: true),
           SectionCard(
