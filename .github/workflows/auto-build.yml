@@ -1,0 +1,328 @@
+name: Auto-Build Custom Cuplivo
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force_tag:
+        description: 'Optional upstream tag to build (e.g. v6.5.0). Leave empty for latest upstream release.'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: cuplivo-auto-build
+  cancel-in-progress: false
+
+jobs:
+  auto-build:
+    name: Sync upstream & build signed APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout custom repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve target upstream release
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_TAG: ${{ github.event.inputs.force_tag }}
+        run: |
+          set -euo pipefail
+          if [ -n "$FORCE_TAG" ]; then
+            if ! printf '%s' "$FORCE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+              echo "Invalid force_tag format: $FORCE_TAG" >&2
+              exit 1
+            fi
+            TARGET_TAG="$FORCE_TAG"
+          else
+            TARGET_TAG="$(gh release view --repo cuplivo/cuplivo --json tagName -q .tagName)"
+          fi
+
+          if [ -z "$TARGET_TAG" ]; then
+            echo "Could not determine upstream release tag." >&2
+            exit 1
+          fi
+
+          VERSION="${TARGET_TAG#v}"
+          RELEASE_TAG="v${VERSION}-custom"
+
+          echo "Upstream target tag: $TARGET_TAG"
+          echo "Custom release tag: $RELEASE_TAG"
+
+          if [ -z "$FORCE_TAG" ] && gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists. Nothing to do."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "target_tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Replay custom changes onto upstream tag
+        id: merge
+        if: steps.resolve.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.resolve.outputs.target_tag }}
+          FORCE_TAG: ${{ github.event.inputs.force_tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "Cuplivo Auto-Build"
+          git config user.email "actions@users.noreply.github.com"
+
+          BASE_SHA="$(tr -d '[:space:]' < .cuplivo-upstream-base)"
+          CUSTOM_HEAD="$(git rev-parse HEAD)"
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/cuplivo/cuplivo.git
+          git fetch --no-tags upstream "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}"
+
+          UPSTREAM_SHA="$(git rev-parse "refs/tags/${TARGET_TAG}^{commit}")"
+          echo "Current base SHA: $BASE_SHA"
+          echo "Target upstream SHA: $UPSTREAM_SHA"
+
+          # Detect Flutter version required by this upstream tag
+          FLUTTER_VERSION=""
+          for wf in .github/workflows/release.yml .github/workflows/pr-check.yml; do
+            if git cat-file -e "${UPSTREAM_SHA}:${wf}" 2>/dev/null; then
+              FLUTTER_VERSION="$(git show "${UPSTREAM_SHA}:${wf}" | grep -Eo "FLUTTER_VERSION:[[:space:]]*['\"]?[0-9]+\.[0-9]+\.[0-9]+['\"]?" | head -n1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)"
+              if [ -n "$FLUTTER_VERSION" ]; then
+                break
+              fi
+            fi
+          done
+          if [ -z "$FLUTTER_VERSION" ] && git cat-file -e "${UPSTREAM_SHA}:pubspec.yaml" 2>/dev/null; then
+            FLUTTER_VERSION="$(git show "${UPSTREAM_SHA}:pubspec.yaml" | grep -E '^[[:space:]]*flutter:' | head -n1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)"
+          fi
+          if [ -z "$FLUTTER_VERSION" ]; then
+            FLUTTER_VERSION="3.47.6"
+          fi
+          echo "Detected Flutter version: $FLUTTER_VERSION"
+          echo "flutter_version=$FLUTTER_VERSION" >> "$GITHUB_OUTPUT"
+
+          if [ "$UPSTREAM_SHA" = "$BASE_SHA" ]; then
+            echo "Already based on $TARGET_TAG; no rebase needed."
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            echo "needs_branch_update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          APP_COMMITS="$(git rev-list --reverse "${BASE_SHA}..${CUSTOM_HEAD}" --grep='^ci: maintain auto-build workflow' --invert-grep)"
+          if [ -z "$APP_COMMITS" ]; then
+            echo "No custom app commits found between $BASE_SHA and $CUSTOM_HEAD" >&2
+            exit 1
+          fi
+
+          git checkout -B build-work "$UPSTREAM_SHA"
+
+          CONFLICTED="false"
+          CONFLICT_FILES=""
+          for c in $APP_COMMITS; do
+            if ! git cherry-pick "$c"; then
+              CONFLICTED="true"
+              CONFLICT_FILES="$(git diff --name-only --diff-filter=U || true)"
+              git cherry-pick --abort || true
+              break
+            fi
+          done
+
+          if [ "$CONFLICTED" = "true" ]; then
+            git checkout "$CUSTOM_HEAD"
+            TITLE="Cuplivo ${TARGET_TAG} needs manual update"
+            BODY="Cuplivo **${TARGET_TAG}** was released upstream, but it changed some of the same parts of the app as your custom features, so the automatic build skipped this version.
+
+          Your current installed app keeps working normally and nothing in your repository was broken.
+
+          To update to **${TARGET_TAG}**, the custom features will need to be merged by hand onto the new version.
+
+          <details>
+          <summary>Technical details (conflicting files)</summary>
+
+          ```
+          ${CONFLICT_FILES}
+          ```
+
+          Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          </details>"
+
+            EXISTING_NUM="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"${TITLE}\"" --json number,title -q ".[] | select(.title == \"${TITLE}\") | .number" | head -n1 || true)"
+            if [ -n "$EXISTING_NUM" ]; then
+              gh issue edit "$EXISTING_NUM" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+              echo "Updated existing conflict issue #$EXISTING_NUM"
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+              echo "Created new conflict issue for $TARGET_TAG"
+            fi
+
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            echo "needs_branch_update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Remove upstream workflows so they never run or fail on this repo, and keep our workflow
+          rm -rf .github/workflows
+          mkdir -p .github/workflows
+          git checkout "$CUSTOM_HEAD" -- .github/workflows/auto-build.yml
+          printf '%s\n' "$UPSTREAM_SHA" > .cuplivo-upstream-base
+          git add -A .github/workflows .cuplivo-upstream-base
+          git commit -m "ci: maintain auto-build workflow"
+
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$FORCE_TAG" ]; then
+            echo "needs_branch_update=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needs_branch_update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Java
+        if: steps.resolve.outputs.should_build == 'true' && steps.merge.outputs.merged == 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        if: steps.resolve.outputs.should_build == 'true' && steps.merge.outputs.merged == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.merge.outputs.flutter_version }}
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies and verify versionCode
+        if: steps.resolve.outputs.should_build == 'true' && steps.merge.outputs.merged == 'true'
+        run: |
+          set -euo pipefail
+          VERSION_LINE="$(grep -E '^version:' pubspec.yaml | head -n1 | sed 's/version:[[:space:]]*//')"
+          VERSION_CODE="$(printf '%s' "$VERSION_LINE" | awk -F'+' '{print $2}' | tr -d '[:space:]')"
+          echo "pubspec.yaml version: $VERSION_LINE (versionCode=$VERSION_CODE)"
+          if [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" -lt 20 ]; then
+            echo "ERROR: versionCode ($VERSION_CODE) is below minimum installed versionCode 20." >&2
+            exit 1
+          fi
+          flutter pub get --enforce-lockfile || flutter pub get
+
+      - name: Run custom unit tests
+        if: steps.resolve.outputs.should_build == 'true' && steps.merge.outputs.merged == 'true'
+        run: |
+          set -euo pipefail
+          flutter test test/cuplivo_incremental_backup_test.dart
+
+      - name: Build and sign release APK (arm64)
+        if: steps.resolve.outputs.should_build == 'true' && steps.merge.outputs.merged == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          set +x
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Missing signing secrets." >&2
+            exit 1
+          fi
+
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/cuplivo-custom.jks
+          {
+            printf 'storeFile=cuplivo-custom.jks\n'
+            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } > android/key.properties
+
+          flutter build apk --release --target-platform android-arm64
+
+          APKSIGNER="$(ls -1d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/apksigner | sort -V | tail -n1)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "apksigner not found under Android SDK" >&2
+            exit 1
+          fi
+
+          OUT_APK="build/app/outputs/flutter-apk/cuplivo-custom-${VERSION}-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$OUT_APK"
+
+          # Ensure APK Signature Scheme v2 and v3 are both enabled
+          "$APKSIGNER" sign \
+            --v1-signing-enabled false \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --ks android/app/cuplivo-custom.jks \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            "$OUT_APK"
+
+      - name: Clean up signing files
+        if: always()
+        run: |
+          rm -f android/app/cuplivo-custom.jks android/key.properties
+
+      - name: Verify APK signature and certificate SHA-256
+        if: steps.resolve.outputs.should_build == 'true' && steps.merge.outputs.merged == 'true'
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUT_APK="build/app/outputs/flutter-apk/cuplivo-custom-${VERSION}-arm64.apk"
+          APKSIGNER="$(ls -1d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/apksigner | sort -V | tail -n1)"
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$OUT_APK")"
+          printf '%s\n' "$VERIFY_OUT"
+
+          EXPECTED_SHA256="c463d399c7662931b0e0dfbaa6833b59b5db88aba6426c9cd1e4c04d9b256925"
+          printf '%s\n' "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+          printf '%s\n' "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
+          printf '%s\n' "$VERIFY_OUT" | grep -q "Number of signers: 1"
+          printf '%s\n' "$VERIFY_OUT" | grep -iq "certificate SHA-256 digest: ${EXPECTED_SHA256}"
+
+          sha256sum "$OUT_APK"
+
+      - name: Update custom branch and publish GitHub Release
+        if: steps.resolve.outputs.should_build == 'true' && steps.merge.outputs.merged == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.resolve.outputs.target_tag }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+          NEEDS_BRANCH_UPDATE: ${{ steps.merge.outputs.needs_branch_update }}
+        run: |
+          set -euo pipefail
+          OUT_APK="build/app/outputs/flutter-apk/cuplivo-custom-${VERSION}-arm64.apk"
+
+          if [ "$NEEDS_BRANCH_UPDATE" = "true" ]; then
+            git push --force-with-lease origin build-work:custom
+          fi
+
+          NOTES="Custom Cuplivo **${TARGET_TAG}** build for Android (arm64-v8a), signed with your personal release key so it installs right over your existing app.
+
+          **Included custom features:**
+          - Incremental WebDAV & S3 backups (OG full + incrementals) with automatic triggers and live progress
+          - Hard 9.6 GB server backup storage limit and Cleanup Backups screen
+          - Restore by date & automatic P2P sync pause after restore
+          - Privacy hardening (secret stripping on unencrypted backups, locked-down HTML previews)
+          - User in-app browser removed (AI headless browsing kept)
+          - Official in-app update prompt hidden (use Obtainium to update)
+
+          Built automatically from upstream [cuplivo/cuplivo ${TARGET_TAG}](https://github.com/cuplivo/cuplivo/releases/tag/${TARGET_TAG})."
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$OUT_APK" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "Cuplivo Custom ${TARGET_TAG}" --notes "$NOTES"
+          else
+            gh release create "$RELEASE_TAG" "$OUT_APK" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Cuplivo Custom ${TARGET_TAG}" \
+              --notes "$NOTES"
+          fi
